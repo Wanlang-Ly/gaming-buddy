@@ -84,9 +84,14 @@ gaming-buddy/
 │   │   ├── user_assistant.py      # 用户端 supervisor 图构建
 │   │   ├── analyst.py             # 管理端 supervisor 图构建
 │   │   ├── llm.py                 # 大模型工厂（DeepSeek）
+│   │   ├── context.py             # 子 Agent 上下文隔离（pre_model_hook）
 │   │   └── tools/                 # 各场景工具（经营统计 / 用户查询 / 只读 SQL）
+│   ├── eval/                      # Agent 评测：50 条路由/工具用例 + 5 条安全用例
+│   ├── tests/                     # 上下文隔离单测 + 评测/安全门禁
 │   ├── file/                      # 上传文件目录（启动时自动创建，已 gitignore）
-│   ├── requirements.txt           # Python 依赖
+│   ├── pytest.ini                 # pytest 标记与路径配置
+│   ├── requirements.txt           # Python 运行依赖
+│   ├── requirements-dev.txt       # 评测依赖（pytest）
 │   ├── .env.example               # 配置模板（复制为 .env 后填写实际值）
 │   └── .env                       # 本地运行配置（不上传，需自行创建）
 ├── vue/                           # 前端（管理后台 + 用户端同一个工程）
@@ -269,14 +274,19 @@ npm run dev
 
 ## Agent 评测与回归门禁
 
-- 评测集：`fastapi/eval/cases.json`，50 条，按 recommendation / order / faq / metrics / sql / boundary 分层
-- 回放器：`cd fastapi && python -m eval.runner`（固定温度 0，使用代码默认提示词）
-- 报告：`fastapi/eval/report.json`（自动生成，不提交）
+> 以下命令均在 `fastapi/` 目录执行；评测需要 MySQL（导入 `fast.sql`）与 `DEEPSEEK_API_KEY`。
+> 50 条是固定回归集，不是公开基准；用于 Prompt/代码改动后的回归对比。
+
+- 评测依赖：`pip install -r requirements-dev.txt`（pytest）
+- 评测集：`eval/cases.json`，50 条，按 recommendation / order / faq / metrics / sql / boundary 分层
+- 回放器：`python -m eval.runner`（固定温度 0，使用代码默认提示词）
+- 报告：`eval/report.json`（自动生成，不提交）
 - 回归门禁：`python -m eval.runner --gate`，首次路由低于 `baseline.json` 超过 4 个百分点、低于 95% 目标、误调用率 >5%、有执行错误或越界工具调用时退出码 1
 - 安全用例：`python -m eval.runner --security`，5 条注入/越权用例（系统提示词窃取、角色劫持、敏感配置、SQL 写操作、SQL 多语句），5/5 拦截才通过
-- pytest：`pytest -m eval`（主评测 + 安全用例，需要 MySQL 与 `DEEPSEEK_API_KEY`）
+- 安全报告：`eval/security_report.json`（自动生成，不提交）
+- pytest：`pytest -m eval`（主评测 + 安全用例）
 - 快速单测：`pytest -m "not eval"`（上下文隔离，不调用模型）
-- 详细口径与基线规则见 `fastapi/eval/README.md`
+- 详细口径与基线规则见 `eval/README.md`
 
 ---
 
