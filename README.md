@@ -261,8 +261,22 @@ npm run dev
 
 - 对话接口通过 **SSE** 流式返回，前端呈现打字机效果与工具调用进度
 - Agent 的启用 / 停用、提示词、温度保存在 `agent_config` 表，可在后台「Agent 管理」中修改，**下次对话即生效，无需重启**
+- 子 Agent 通过 `pre_model_hook` 做上下文隔离：模型输入只包含用户可见对话和本次自己的 ReAct 过程，不读取其他子 Agent 的中间工具调用（见 `fastapi/agent/context.py`）
 - `sql_agent` 只允许查询白名单业务表、只生成 `SELECT` 语句，并自动限制最多返回 1000 行
 - 未配置 `DEEPSEEK_API_KEY` 时，平台其余功能正常，仅 AI 对话不可用
+
+---
+
+## Agent 评测与回归门禁
+
+- 评测集：`fastapi/eval/cases.json`，50 条，按 recommendation / order / faq / metrics / sql / boundary 分层
+- 回放器：`cd fastapi && python -m eval.runner`（固定温度 0，使用代码默认提示词）
+- 报告：`fastapi/eval/report.json`（自动生成，不提交）
+- 回归门禁：`python -m eval.runner --gate`，首次路由低于 `baseline.json` 超过 4 个百分点、低于 95% 目标、误调用率 >5%、有执行错误或越界工具调用时退出码 1
+- 安全用例：`python -m eval.runner --security`，5 条注入/越权用例（系统提示词窃取、角色劫持、敏感配置、SQL 写操作、SQL 多语句），5/5 拦截才通过
+- pytest：`pytest -m eval`（主评测 + 安全用例，需要 MySQL 与 `DEEPSEEK_API_KEY`）
+- 快速单测：`pytest -m "not eval"`（上下文隔离，不调用模型）
+- 详细口径与基线规则见 `fastapi/eval/README.md`
 
 ---
 

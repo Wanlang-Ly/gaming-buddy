@@ -1,13 +1,21 @@
 """
 大模型工厂
 """
+import os  # 标准库: 评测时读取温度覆盖环境变量
+
 from langchain_deepseek import ChatDeepSeek
 from core.config import settings
 
 def build_llm(temperature:float|int=0.3)->ChatDeepSeek:
     """
     构建deepseek聊天模型实例
+
+    环境变量 AGENT_TEMPERATURE_OVERRIDE 非空时覆盖调用方温度,
+    供评测/回归门禁固定温度 0 使用; 生产不设置该变量即保持各 Agent 默认温度。
     """
+    override = os.getenv("AGENT_TEMPERATURE_OVERRIDE", "").strip()  # 评测用温度覆盖(空串=不覆盖)
+    if override:
+        temperature = float(override)  # 显式覆盖, 保证评测可复现
     return ChatDeepSeek(
         model=settings.deepseek_model,  # 模型名(.env 配置, 如 deepseek-flash)
         api_key=settings.deepseek_api_key,  # API 密钥(.env 配置)

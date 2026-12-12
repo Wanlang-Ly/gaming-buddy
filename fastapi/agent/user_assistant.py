@@ -9,6 +9,7 @@
 from langgraph.prebuilt import create_react_agent  # 第三方: ReAct Agent 构建块
 
 from agent import registry  # 项目内: Agent 注册表
+from agent.context import make_isolation_hook  # 项目内: 子 Agent 上下文隔离
 from agent.llm import build_llm  # 项目内: 大模型工厂
 from agent.registry import SCENE_USER  # 项目内: 用户端场景标识
 from services import agent_service  # 项目内: Agent 运行时配置读取
@@ -35,6 +36,7 @@ def build_user_assistant(user_id: int):
             tools=spec.tools_builder(user_id),  # 订单类工具闭包绑定 user_id 防越权
             name=spec.key,  # 图中节点名 = 注册键(supervisor 按此移交)
             prompt=prompt,
+            pre_model_hook=make_isolation_hook(spec.key),  # 只让子 Agent 看到对话与自己的执行过程
         ))
     sup_prompt = sup_cfg.get("prompt") or sup_spec.default_prompt  # 主管提示词: DB 优先, 回退注册默认
     sup_temperature = sup_cfg.get("temperature")  # 主管温度: DB 值(可能为 None)

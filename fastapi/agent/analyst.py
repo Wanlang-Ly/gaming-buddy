@@ -8,6 +8,7 @@
 from langgraph.prebuilt import create_react_agent  # 第三方: ReAct Agent 构建块
 
 from agent import registry  # 项目内: Agent 注册表
+from agent.context import make_isolation_hook  # 项目内: 子 Agent 上下文隔离
 from agent.llm import build_llm  # 项目内: 大模型工厂
 from agent.registry import SCENE_ANALYST  # 项目内: 管理端场景标识
 from services import agent_service  # 项目内: Agent 运行时配置读取
@@ -40,6 +41,7 @@ def build_analyst():
                 tools=spec.tools_builder(),  # 管理端工具无需绑定用户
                 name=spec.key,  # 图中节点名 = 注册键(supervisor 按此移交)
                 prompt=prompt,
+                pre_model_hook=make_isolation_hook(spec.key),  # 只让子 Agent 看到对话与自己的执行过程
             )
         )
     sup_prompt = (
