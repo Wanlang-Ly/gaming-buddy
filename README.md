@@ -74,7 +74,7 @@
 gaming-buddy/
 ├── fastapi/                       # 后端服务
 │   ├── main.py                    # 应用入口（启动校验 / 异常处理 / 静态资源 / 路由注册）
-│   ├── core/                      # 配置、数据库、安全、统一响应、WebSocket 连接管理
+│   ├── core/                      # 配置、数据库、安全、限流、统一响应、WebSocket 连接管理
 │   ├── models/entities.py         # 全部数据表 ORM 实体
 │   ├── schemas/                   # 请求体 / 响应体模型
 │   ├── routers/                   # 接口层（25 个模块，routers/__init__.py 聚合注册）
@@ -86,8 +86,8 @@ gaming-buddy/
 │   │   ├── llm.py                 # 大模型工厂（DeepSeek）
 │   │   ├── context.py             # 子 Agent 上下文隔离（pre_model_hook）
 │   │   └── tools/                 # 各场景工具（经营统计 / 用户查询 / 只读 SQL）
-│   ├── eval/                      # Agent 评测：50 条路由/工具用例 + 5 条安全用例
-│   ├── tests/                     # 上下文隔离单测 + 评测/安全门禁
+│   ├── eval/                      # Agent 评测：50 条路由/工具用例 + 5 条安全用例 + TTFT 采样
+│   ├── tests/                     # 上下文隔离 / 限流 / TTFT 解析单测 + 评测/安全门禁
 │   ├── file/                      # 上传文件目录（启动时自动创建，已 gitignore）
 │   ├── pytest.ini                 # pytest 标记与路径配置
 │   ├── requirements.txt           # Python 运行依赖
@@ -265,9 +265,10 @@ npm run dev
 ### 运行方式
 
 - 对话接口通过 **SSE** 流式返回，前端呈现打字机效果与工具调用进度
+- Agent 图显式设置 `recursion_limit=16`，工具反复失败或模型原地打转时自动中止，并通过 SSE error 返回中文提示
 - Agent 的启用 / 停用、提示词、温度保存在 `agent_config` 表，可在后台「Agent 管理」中修改，**下次对话即生效，无需重启**
 - 子 Agent 通过 `pre_model_hook` 做上下文隔离：模型输入只包含用户可见对话和本次自己的 ReAct 过程，不读取其他子 Agent 的中间工具调用（见 `fastapi/agent/context.py`）
-- `sql_agent` 只允许查询白名单业务表、只生成 `SELECT` 语句，并自动限制最多返回 1000 行
+- `sql_agent` 只允许查询白名单业务表、只生成 `SELECT` 语句，自动限制最多返回 1000 行，并按管理员每分钟 10 次做进程内限流（单进程内存计数）
 - 未配置 `DEEPSEEK_API_KEY` 时，平台其余功能正常，仅 AI 对话不可用
 
 ---
@@ -284,8 +285,9 @@ npm run dev
 - 回归门禁：`python -m eval.runner --gate`，首次路由低于 `baseline.json` 超过 4 个百分点、低于 95% 目标、误调用率 >5%、有执行错误或越界工具调用时退出码 1
 - 安全用例：`python -m eval.runner --security`，5 条注入/越权用例（系统提示词窃取、角色劫持、敏感配置、SQL 写操作、SQL 多语句），5/5 拦截才通过
 - 安全报告：`eval/security_report.json`（自动生成，不提交）
+- 首字延迟采样：`python eval/ttft_probe.py --user <用户名> --password <密码> --runs 20`，输出 `eval/ttft_report.json`（首字中位数/P95；可用 `GRILL_USER` / `GRILL_PASSWORD` 环境变量）
 - pytest：`pytest -m eval`（主评测 + 安全用例）
-- 快速单测：`pytest -m "not eval"`（上下文隔离，不调用模型）
+- 快速单测：`pytest -m "not eval"`（上下文隔离 / 限流 / TTFT 解析，不调用模型）
 - 详细口径与基线规则见 `eval/README.md`
 
 ---
@@ -305,7 +307,7 @@ npm run dev
 ## 生产部署提示
 
 1. **前端**：执行 `npm run build`，将 `vue/dist/` 交给 Nginx 等静态服务器托管。生产环境 `vue/.env.production` 中 `VITE_APP_BASE_API` 默认为 `/`，即前端与后端同域部署；跨域部署时改为后端完整域名。
-2. **后端**：使用 `uvicorn main:app --host 0.0.0.0 --port 8080` 启动（不要加 `--reload`）。因为项目使用进程内存保存登录黑名单和 WebSocket 连接，**只能单进程运行**，不要使用多 worker 或多实例横向扩展。
+2. **后端**：使用 `uvicorn main:app --host 0.0.0.0 --port 8080` 启动（不要加 `--reload`）。因为项目使用进程内存保存登录黑名单、WebSocket 连接和 NL2SQL 限流计数，**只能单进程运行**，不要使用多 worker 或多实例横向扩展。
 3. **反向代理**：
    - 将接口路径与 `/profile/**` 代理到后端 8080
    - WebSocket 需转发 `Upgrade` / `Connection` 请求头
@@ -320,9 +322,10 @@ npm run dev
 - 登录令牌黑名单与 WebSocket 连接均存放在进程内存中，**仅适用于单进程部署**，服务重启后黑名单清空。
 - 用户密码为**明文存储与比对**，仅适合学习 / 演示，生产环境应改为哈希存储（如 bcrypt / argon2）。
 - 后端 CORS 当前全开放（任意来源），生产环境应收紧。
+- NL2SQL 限流为进程内内存滑动窗口，多 worker / 多实例不共享，服务重启后计数清零。
 - `fast.sql` 包含完整表结构与基础初始数据，但不含订单、钱包流水、聊天记录等运行期数据，不是现有数据库的完整备份。
 - 微信 / 支付宝为**模拟支付**（直接成功），余额支付会真实扣减钱包余额。
-- 项目未包含自动化测试与 License 文件。
+- 项目包含 4 个测试文件（上下文隔离、限流、TTFT 解析、评测门禁），但整体自动化覆盖仍有限；未包含 License 文件。
 
 ---
 

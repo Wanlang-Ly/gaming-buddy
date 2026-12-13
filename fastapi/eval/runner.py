@@ -67,7 +67,7 @@ def get_graph(scene: str):
         if scene == SCENE_USER:
             _GRAPHS[scene] = build_user_assistant(DEMO_USER_ID)[0]
         elif scene == SCENE_ANALYST:
-            _GRAPHS[scene] = build_analyst()[0]
+            _GRAPHS[scene] = build_analyst(DEMO_USER_ID, enable_sql_rate_limit=False)[0]  # 评测关闭 NL2SQL 限流, 避免 50 条用例互相挤占配额
         else:
             raise ValueError(f"未知场景: {scene}")
     return _GRAPHS[scene]

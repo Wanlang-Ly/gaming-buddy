@@ -11,7 +11,7 @@ from langgraph.prebuilt import create_react_agent  # 第三方: ReAct Agent 构�
 from agent import registry  # 项目内: Agent 注册表
 from agent.context import make_isolation_hook  # 项目内: 子 Agent 上下文隔离
 from agent.llm import build_llm  # 项目内: 大模型工厂
-from agent.registry import SCENE_USER  # 项目内: 用户端场景标识
+from agent.registry import AGENT_RECURSION_LIMIT, SCENE_USER  # 项目内: 步数上限/用户端场景标识
 from services import agent_service  # 项目内: Agent 运行时配置读取
 
 
@@ -44,9 +44,9 @@ def build_user_assistant(user_id: int):
     if not workers:  # 全部停用兑底: 退化为无工具单 Agent, 由主管直接对话
         fallback_prompt = sup_prompt + "\n注意：当前所有专职助手均已停用，请礼貌告知用户相关能力维护中，仅回答通用问题。"
         graph = create_react_agent(model=build_llm(sup_temperature), name="supervisor", prompt=fallback_prompt)  # 退化为无工具单 Agent 由主管直接回答
-        return graph, {"agent"}  # react 单图(已编译)的答案节点名为 agent
+        return graph.with_config({"recursion_limit": AGENT_RECURSION_LIMIT}), {"agent"}  # 绑定步数上限, 防止无限循环
     # 动态可用助手名单(与 handoff 工具保持一致, 避免主管移交到已停用的助手)
     sup_prompt += "\n当前可用助手: " + ", ".join(w.name for w in registry.scene_workers(SCENE_USER)
                                                 if (configs.get(w.key) or {}).get("enabled", 0) == 0)
     graph = registry.build_supervisor(workers, build_llm(sup_temperature), sup_prompt)  # 组装 supervisor 工作流(未编译)
-    return graph.compile(), {"supervisor"}  # 编译为可执行图, 答案节点固定为 supervisor
+    return graph.compile().with_config({"recursion_limit": AGENT_RECURSION_LIMIT}), {"supervisor"}  # 编译并绑定步数上限, 答案节点固定为 supervisor

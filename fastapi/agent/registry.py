@@ -14,6 +14,11 @@ from agent.tools import sql_tools, stat_tools, user_tools  # 项目内: 各场�
 SCENE_USER = "user"        # 用户端「开黑小助手」
 SCENE_ANALYST = "analyst"  # 管理端「经营分析师」
 
+# Agent 图单次执行的最大步数(LangGraph recursion_limit)
+# 正常回归集最多 4 次工具调用, 16 步约等于 8 轮 ReAct, 留足余量;
+# 模型反复调用工具/原地打转时由框架强制中止, 避免无限循环持续消耗 API 费用。
+AGENT_RECURSION_LIMIT = 16
+
 # 各 Agent 默认系统提示词(与 agent_config 表初始数据保持一致, DB 优先)
 _SUPERVISOR_USER_PROMPT = (  # 用户端主管: 角色设定/分派原则/安全要求
     "你是「一起开黑吧」陪玩平台的用户端 AI 助手主管。你的团队由几位专职助手组成，"
@@ -68,7 +73,7 @@ _SQL_PROMPT = (  # 自由查询助手: 先看表结构再生成只读 SELECT
 
 @dataclass(frozen=True)
 class AgentSpec:
-    """Agent 注册项(工具工厂统一签名: tools_builder(user_id) -> 工具列表)"""
+    """Agent 注册项(工具工厂统一签名: tools_builder(user_id, **kwargs) -> 工具列表)"""
     key: str                                   # Agent 标识(即图中节点名/移交工具名)
     name: str                                  # 显示名称(管理页)
     scene: str                                 # 归属场景(SCENE_USER / SCENE_ANALYST)
@@ -92,21 +97,21 @@ AGENT_REGISTRY: dict[str, AgentSpec] = {
         description="按游戏/预算/性别/评分筛选陪玩师并给出推荐理由",
         default_prompt=_RECOMMENDATION_PROMPT, default_temperature=0.5,
         tool_names=("search_companions", "get_companion_detail", "list_games"),
-        tools_builder=lambda user_id=None: user_tools.build_recommendation_tools(),
+        tools_builder=lambda user_id=None, **_: user_tools.build_recommendation_tools(),
     ),
     "order_agent": AgentSpec(  # 本人订单/优惠券/钱包查询(闭包绑定用户)
         key="order_agent", name="订单助手", scene=SCENE_USER, is_supervisor=False,
         description="查询本人订单/订单详情/优惠券/钱包余额",
         default_prompt=_ORDER_PROMPT, default_temperature=0.1,
         tool_names=("query_my_orders", "get_order_detail", "query_my_coupons", "get_wallet_summary"),
-        tools_builder=lambda user_id=None: user_tools.build_order_tools(user_id),
+        tools_builder=lambda user_id=None, **_: user_tools.build_order_tools(user_id),
     ),
     "faq_agent": AgentSpec(  # FAQ 检索 + 公告查询
         key="faq_agent", name="平台问答助手", scene=SCENE_USER, is_supervisor=False,
         description="解答平台规则/下单流程/售后保障/公告类问题",
         default_prompt=_FAQ_PROMPT, default_temperature=0.1,
         tool_names=("search_faq", "list_notices"),
-        tools_builder=lambda user_id=None: user_tools.build_faq_tools(),
+        tools_builder=lambda user_id=None, **_: user_tools.build_faq_tools(),
     ),
     "supervisor_analyst": AgentSpec(  # 管理端主管: 分派分析任务并整合结论
         key="supervisor_analyst", name="经营分析师主管", scene=SCENE_ANALYST, is_supervisor=True,
@@ -119,14 +124,15 @@ AGENT_REGISTRY: dict[str, AgentSpec] = {
         default_prompt=_METRICS_PROMPT, default_temperature=0.1,
         tool_names=("get_dashboard_overview", "get_order_trend", "get_companion_ranking",
                     "get_complaint_stats", "get_user_growth"),
-        tools_builder=lambda user_id=None: stat_tools.build_stat_tools(),
+        tools_builder=lambda user_id=None, **_: stat_tools.build_stat_tools(),
     ),
     "sql_agent": AgentSpec(  # NL2SQL 只读兜底(白名单表/限行)
         key="sql_agent", name="自由查询助手", scene=SCENE_ANALYST, is_supervisor=False,
         description="NL2SQL 兜底：了解表结构后生成只读 SELECT 并解读结果",
         default_prompt=_SQL_PROMPT, default_temperature=0.0,
         tool_names=("get_table_schemas", "run_select_sql"),
-        tools_builder=lambda user_id=None: sql_tools.build_sql_tools(),
+        tools_builder=lambda user_id=None, enable_sql_rate_limit=True: sql_tools.build_sql_tools(
+            user_id, enable_rate_limit=enable_sql_rate_limit),
     ),
 }
 

@@ -14,6 +14,7 @@ import json  # 标准库: SSE data 序列化
 
 from fastapi import APIRouter
 from fastapi.responses import StreamingResponse  # SSE 流式响应
+from langgraph.errors import GraphRecursionError  # 第三方: 图超过步数上限异常
 
 from agent.analyst import build_analyst  # 项目内: 管理端 supervisor 图构建
 from agent.registry import AGENT_REGISTRY  # 项目内: Agent 注册表(handoff 名称翻译)
@@ -123,6 +124,8 @@ async def _event_stream(graph, messages: list, conversation_id: int):
                 await queue.put(("error", {"msg": "AI 助手暂时没有生成答复, 请稍后重试"}))
                 return
             await queue.put(("final", {"content": answer_text, "agentName": last_worker}))  # 最终答复事件
+        except GraphRecursionError:  # 图超过 recursion_limit: 工具反复失败/模型原地打转
+            await queue.put(("error", {"msg": "AI 处理步骤过多，已自动停止。请换个问法或把问题拆小一点。"}))
         except Exception as e:  # 网络/配额/模型异常统一走 error 事件
             await queue.put(("error", {"msg": f"AI 服务异常: {e}"}))
         finally:
@@ -184,7 +187,7 @@ async def _chat_response(body: AgentChatBody, login_user, db, scene: str):
     # 构建图(纯内存组装): 用户端订单类工具闭包绑定当前用户, 管理端无需绑定
     # (返回的 answer_nodes 已不使用: token 归属改由 checkpoint_ns 区分)
     if scene == SCENE_ANALYST:
-        graph, _ = build_analyst()  # 管理端经营分析图
+        graph, _ = build_analyst(login_user.userId)  # 管理端经营分析图(管理员ID用于 NL2SQL 限流)
     else:
         graph, _ = build_user_assistant(login_user.userId)  # 用户端开黑小助手图
 

@@ -4,12 +4,13 @@ NL2SQL 自由查询工具（自由查询 Agent 专用, 只读兜底）
 预置统计工具覆盖不到的细粒度问题由本工具回答: LLM 先调 get_table_schemas 了解
 白名单表结构, 再生成一条 MySQL SELECT 语句调 run_select_sql 执行。
 
-安全防护(五重):
+安全防护(六重):
 1. sqlparse 解析且语句类型必须为 SELECT(拒绝 INSERT/UPDATE/DELETE/DDL)
 2. 禁止分号多语句 / 注入语句
 3. 禁止 INTO OUTFILE/DUMPFILE/FOR UPDATE/LOCK 等危险片段
 4. 表名白名单: 只允许业务表(排除 menu/role/role_menu 等权限结构表)
 5. 无 LIMIT 自动包裹外层 LIMIT 1000, 结果剔除 password 等敏感列
+6. 按管理员限流: 每分钟最多执行 10 次(单进程内存滑动窗口, 多 worker 计数不共享)
 """
 
 import json  # 标准库: 结果序列化
@@ -20,6 +21,7 @@ from langchain_core.tools import tool  # 第三方: 工具装饰器
 from sqlalchemy import text  # 第三方: 原生 SQL 文本
 
 from core.database import SessionLocal  # 项目内: Session 工厂
+from core.rate_limit import SlidingWindowRateLimiter  # 项目内: 进程内滑动窗口限流
 
 # 结果行数上限(自动包裹 LIMIT)
 _MAX_ROWS = 1000
@@ -27,6 +29,12 @@ _MAX_ROWS = 1000
 _MAX_RESULT_CHARS = 8000
 # 结果集中必须剔除的敏感列(不区分大小写)
 _SENSITIVE_COLS = {"password"}
+
+# NL2SQL 限流: 每个管理员每分钟最多执行 10 次(单进程内存计数)
+_RATE_LIMIT_PER_MINUTE = 10
+_sql_rate_limiter = SlidingWindowRateLimiter(
+    max_calls=_RATE_LIMIT_PER_MINUTE, window_seconds=60
+)
 
 # 业务表白名单: 表名 -> 结构摘要(供 LLM 生成 SQL, 敏感列与权限表不入内)
 # 字段口径: 名称 + 简要说明; 订单成交口径 status in (booked/ongoing/completed/refunding)
@@ -62,8 +70,12 @@ _TABLE_REF_PATTERN = re.compile(
 )  # 用于白名单比对
 
 
-def build_sql_tools() -> list:
-    """自由查询 Agent 工具集: 表结构查询 + 只读 SQL 执行"""
+def build_sql_tools(user_id: int | None = None, enable_rate_limit: bool = True) -> list:
+    """自由查询 Agent 工具集: 表结构查询 + 只读 SQL 执行
+
+    参数: user_id 当前管理员ID(限流计数键, None 归入共享桶) /
+          enable_rate_limit 是否启用限流(评测直接构建工具时关闭)
+    """
 
     @tool
     def get_table_schemas() -> str:
@@ -74,7 +86,17 @@ def build_sql_tools() -> list:
 
     @tool
     def run_select_sql(sql: str) -> str:
-        """执行一条只读 MySQL SELECT 查询并返回 JSON 结果(最多 1000 行)。要求: 只查白名单业务表; 禁止多语句; 涉及订单金额时注意成交口径为 status in (booked,ongoing,completed,refunding); 不要查询用户密码等敏感信息。"""
+        """执行一条只读 MySQL SELECT 查询并返回 JSON 结果(最多 1000 行, 每管理员每分钟最多 10 次)。要求: 只查白名单业务表; 禁止多语句; 涉及订单金额时注意成交口径为 status in (booked,ongoing,completed,refunding); 不要查询用户密码等敏感信息。"""
+        if enable_rate_limit:  # 先限流再校验: 防止高频刷查询(含故意发非法 SQL 试探)
+            allowed, retry_after = _sql_rate_limiter.allow(user_id or 0)  # 按管理员ID计数
+            if not allowed:  # 窗口内次数已用完
+                return json.dumps(
+                    {
+                        "error": f"查询过于频繁, 请 {retry_after} 秒后再试",
+                        "hint": f"管理端自由查询限制为每个管理员每分钟 {_RATE_LIMIT_PER_MINUTE} 次",
+                    },
+                    ensure_ascii=False,
+                )  # 拒绝原因交还 LLM, 由它向管理员说明
         error = _validate(sql)  # 执行前五重安全校验
         if error:  # 校验未通过
             return json.dumps(
